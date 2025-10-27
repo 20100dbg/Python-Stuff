@@ -41,3 +41,11 @@ Password to use (Default is anonymous)
 ##### -d / --debug
 Output debug informations
 
+
+#### Todo
+
+full-server :
+- wait to the socket_data to be ready
+- fix /.. is the current directory
+- add CDUP, MKDIR, DELE
+- add TLS support

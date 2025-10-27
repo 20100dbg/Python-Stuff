@@ -13,14 +13,11 @@ from pathlib import Path
 #A = ascii
 #E = EBCDIC
 
-#add .set() to tell when socket_data is ready, instead of .sleep()
-
-
 class Client:
     def __init__(self, socket, address):
         self.socket = socket
         self.socket_data = None
-        #self.socket_data_ready = threading.Event()
+        self.socket_data_ready = threading.Event()
         self.address = address
         self.current_dir = ""
         self.data_type = "A"
@@ -64,12 +61,13 @@ class SimpleFTP:
         server_data.listen(1)
 
         client.socket_data, client_address = server_data.accept()
+        client.socket_data_ready.set()
 
         while True:
             if not client.socket_data:
                 break
 
-        self.print_debug(f"client.socket_data is None !")
+        self.print_debug(f"Closed data socket")
 
     def print_debug(self, txt):
         if self.debug:
@@ -139,7 +137,7 @@ class SimpleFTP:
 
             t = threading.Thread(target=self.start_data_listener,args=[passive_port, client])
             t.start()
-            time.sleep(0.2)
+            
             client.socket.send(f"229 Entering Extended Passive Mode (|||{passive_port}|)\n".encode())
             self.print_debug(f"229 Entering Extended Passive Mode (|||{passive_port}|)\n".encode())
 
@@ -149,7 +147,6 @@ class SimpleFTP:
 
             t = threading.Thread(target=self.start_data_listener,args=[passive_port, client])
             t.start()
-            time.sleep(0.2)
 
             local_ip = client.socket.getsockname()[0]
             p2 = passive_port % 256
@@ -161,6 +158,7 @@ class SimpleFTP:
 
         elif cmd == "LIST":
 
+            client.socket_data_ready.wait()
             client.socket.send(f"150 Here comes the directory listing.\n".encode())
             self.print_debug(f"150 Here comes the directory listing.\n".encode())
 
@@ -189,6 +187,7 @@ class SimpleFTP:
                 client.socket_data.send(output.encode())
                 client.socket_data.close()
                 client.socket_data = None
+                client.socket_data_ready.clear()
                 self.print_debug(f"{output.encode()}\n")
 
                 client.socket.send(f"226 Directory send OK.\n".encode())
@@ -201,6 +200,7 @@ class SimpleFTP:
 
         elif cmd == "NLST":
 
+            client.socket_data_ready.wait()
             client.socket.send(f"150 Here comes the directory listing.\n".encode())
             self.print_debug(f"150 Here comes the directory listing.\n".encode())
 
@@ -215,6 +215,7 @@ class SimpleFTP:
                 client.socket_data.send(output.encode())
                 client.socket_data.close()
                 client.socket_data = None
+                client.socket_data_ready.clear()
                 client.socket.send(f"226 Directory send OK.\n".encode())
                 self.print_debug(f"226 Directory send OK.\n".encode())
             
@@ -286,6 +287,7 @@ class SimpleFTP:
 
         elif cmd == "RETR":
 
+            client.socket_data_ready.wait()
             filepath, new_dir = self.get_new_path(arg, client.current_dir)
             filename = os.path.basename(filepath)
 
@@ -300,6 +302,7 @@ class SimpleFTP:
                         client.socket_data.send(f.read())
                         client.socket_data.close()
                         client.socket_data = None
+                        client.socket_data_ready.clear()
                         client.socket.send("226 Transfer complete.\n".encode())
                         self.print_debug("226 Transfer complete.\n".encode())
                         
@@ -314,6 +317,7 @@ class SimpleFTP:
 
         elif cmd == "STOR":
 
+            client.socket_data_ready.wait()
             filepath, new_dir = self.get_new_path(arg, client.current_dir)
             #filename = os.path.basename(filepath)
             #dirpath = os.path.dirname(fullpath)
@@ -333,6 +337,7 @@ class SimpleFTP:
 
                 client.socket_data.close()
                 client.socket_data = None
+                client.socket_data_ready.clear()
 
                 client.socket.send("226 Transfer complete.\n".encode())
                 self.print_debug("226 Transfer complete.\n".encode())
@@ -383,7 +388,7 @@ class SimpleFTP:
 
 
     def create_update_client(self, s, address):
-        
+
         idx = -1
         for i in range(len(self.clients)):
             if self.clients[i].address[0] == address[0]:
@@ -399,15 +404,14 @@ class SimpleFTP:
             self.print_debug(f"Re-Connected to client: {address}")
 
             self.clients[idx].socket.shutdown(socket.SHUT_WR)
-            time.sleep(0.1)
             self.clients[idx].socket.close()
-            time.sleep(0.1)
             self.clients[idx].thread.join()
             
+            self.print_debug(f"replace socket")
             self.clients[idx].address = address
             self.clients[idx].socket = s
 
-        self.print_debug(f"Welcome message !")
+        self.clients[idx].socket_data_ready.clear()
         
         self.clients[idx].thread = threading.Thread(target=self.client_handler,args=[self.clients[idx]])
         self.clients[idx].thread.start()
