@@ -4,6 +4,7 @@ import os
 import platform
 import random
 import socket
+import ssl
 import stat
 import threading
 import time
@@ -29,9 +30,10 @@ class Client:
 
 class SimpleFTP:
 
-    def __init__(self, port=21, root_dir="data", login="anonymous", password="anonymous", debug=False):
+    def __init__(self, port=21, root_dir="data", login="anonymous", password="anonymous", tls=True, debug=False):
 
         self.debug = debug
+        self.tls = tls
         self.print_debug(f"Starting FTP server on port {port}")
 
         if port < 1024 and os.getuid() != 0:
@@ -61,6 +63,11 @@ class SimpleFTP:
         server_data.listen(1)
 
         client.socket_data, client_address = server_data.accept()
+        self.print_debug(f"client socket data accepted")
+
+        if self.tls:
+            client.socket_data = self.set_tls(client.socket_data, False)
+
         client.socket_data_ready.set()
 
         while True:
@@ -68,6 +75,7 @@ class SimpleFTP:
                 break
 
         self.print_debug(f"Closed data socket")
+
 
     def print_debug(self, txt):
         if self.debug:
@@ -77,7 +85,26 @@ class SimpleFTP:
     def is_port_in_use(self, port):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             return s.connect_ex(('127.0.0.1', port)) == 0
-        
+
+    
+    def set_tls(self, socket, do_handshake_on_connect=True):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);
+        context.load_cert_chain('localhost.pem', 'localhost.key');
+        socket = context.wrap_socket(socket, server_side=True, do_handshake_on_connect=do_handshake_on_connect);
+        return socket
+
+
+    def get_file_entry(self, current_path, entry):
+        current_file = os.path.join(current_path, entry)
+
+        file_info = os.stat(current_file)
+        permissions = stat.filemode(file_info.st_mode)
+
+        last_modification = datetime.datetime.fromtimestamp(file_info.st_mtime)
+        last_modification = last_modification.strftime("%b %d %Y")
+
+        return f"{permissions}\t{file_info.st_nlink}\t{file_info.st_uid}\t{file_info.st_gid}\t{file_info.st_size}\t{last_modification}\t{entry}\r\n"
+
 
     def handle(self, client, msg_received):
 
@@ -89,8 +116,34 @@ class SimpleFTP:
             cmd = msg_received
             arg = None
 
+        
+        if cmd == "PBSZ":
+            try:
+                arg = int(arg)
+            except ValueError:
+                arg = 0
 
-        if cmd == "USER":
+            client.socket.send(f"200 PBSZ set to {arg}.\n".encode())
+            self.print_debug(f"200 PBSZ set to {arg}.\n".encode())
+            return None
+        
+        elif cmd == "PROT":
+            if arg == "P":
+                client.socket.send("200 PROT now Private.\n".encode())
+                self.print_debug("200 PROT now Private.\n".encode())
+            return None
+
+        elif cmd == "AUTH":
+            if (arg == "TLS" or arg == "SSL") and self.tls:
+                client.socket.send("234 Proceed with negotiation.\n".encode())
+                self.print_debug("234 Proceed with negotiation.\n".encode())
+                client.socket = self.set_tls(client.socket)
+            else:
+                client.socket.send("530 Please login with USER and PASS.\n".encode())
+                self.print_debug("530 Please login with USER and PASS.\n".encode())
+            return None
+
+        elif cmd == "USER":
             self.current_creds[0] = arg
             client.socket.send("331 Please specify password.\n".encode())
             self.print_debug("331 Please specify password.\n".encode())
@@ -113,10 +166,7 @@ class SimpleFTP:
         if cmd == "USER" or cmd == "PASS":
             return None
 
-        elif cmd == "AUTH" or not self.auth:
-            client.socket.send("530 Please login with USER and PASS.\n".encode())
-            self.print_debug("530 Please login with USER and PASS.\n".encode())
-            return None
+
 
         if cmd == "SYST":
             client.socket.send(f"215 {platform.system()}\n".encode())
@@ -158,37 +208,29 @@ class SimpleFTP:
 
         elif cmd == "LIST":
 
-            client.socket_data_ready.wait()
-            client.socket.send(f"150 Here comes the directory listing.\n".encode())
-            self.print_debug(f"150 Here comes the directory listing.\n".encode())
-
-            output = ""
             current_path = os.path.join(self.root_dir, client.current_dir)
-            self.print_debug(f"current_path {current_path}\n".encode())
 
             if os.path.isdir(current_path):
 
+                client.socket.send(f"150 Here comes the directory listing.\n".encode())
+                self.print_debug(f"150 Here comes the directory listing.\n".encode())
+                client.socket_data_ready.wait()
+                output = ""
+
+                if arg and "a" in arg:
+                    for entry in [".", ".."]:
+                        output += self.get_file_entry(current_path, entry)
+
                 for entry in os.scandir(current_path):
-                    current_file = os.path.join(current_path, entry.name)
+                    output += self.get_file_entry(current_path, entry.name)
 
-                    file_info = os.stat(current_file)
-                    permissions = stat.filemode(file_info.st_mode)
-
-                    last_modification = datetime.datetime.fromtimestamp(file_info.st_mtime)
-                    last_modification = last_modification.strftime("%b %d %Y")
-
-                    output += f"{permissions}\t{file_info.st_nlink}\t{file_info.st_uid}\t{file_info.st_gid}\t{file_info.st_size}\t{last_modification}\t{entry.name}\r\n"
-
-
-                if arg and "a" in arg and "l" in arg:
+                if arg and "l" in arg:
                     output = output.replace('\t', ' ' * 4)
-
 
                 client.socket_data.send(output.encode())
                 client.socket_data.close()
                 client.socket_data = None
                 client.socket_data_ready.clear()
-                self.print_debug(f"{output.encode()}\n")
 
                 client.socket.send(f"226 Directory send OK.\n".encode())
                 self.print_debug(f"226 Directory send OK.\n".encode())
@@ -200,14 +242,14 @@ class SimpleFTP:
 
         elif cmd == "NLST":
 
-            client.socket_data_ready.wait()
-            client.socket.send(f"150 Here comes the directory listing.\n".encode())
-            self.print_debug(f"150 Here comes the directory listing.\n".encode())
-
-            output = ""
             current_path = os.path.join(self.root_dir, client.current_dir)
 
             if os.path.isdir(current_path):
+
+                client.socket.send(f"150 Here comes the directory listing.\n".encode())
+                self.print_debug(f"150 Here comes the directory listing.\n".encode())
+                client.socket_data_ready.wait()
+                output = ""
 
                 for entry in os.scandir(current_path):
                     output += f"{entry.name}\r\n"
@@ -233,10 +275,9 @@ class SimpleFTP:
 
             new_path, new_dir = self.get_new_path(arg, client.current_dir)
             new_path = os.path.normpath(new_path)
-            self.print_debug(f"new path : {new_path}")
 
-            #Force to stay in FTP root dir
-            if self.path_starts_with(self.root_dir, new_path):
+            #Check if dir exists and force to stay in FTP root dir
+            if os.path.isdir(new_path) and self.path_starts_with(self.root_dir, new_path):
                 client.current_dir = new_dir
 
                 client.socket.send("250 Directory successfully changed.\n".encode())
@@ -287,7 +328,6 @@ class SimpleFTP:
 
         elif cmd == "RETR":
 
-            client.socket_data_ready.wait()
             filepath, new_dir = self.get_new_path(arg, client.current_dir)
             filename = os.path.basename(filepath)
 
@@ -297,6 +337,7 @@ class SimpleFTP:
 
                     client.socket.send(f"150 Opening {client.data_type} mode data connection for {filename} ({os.path.getsize(filepath)} bytes).\n".encode())
                     self.print_debug(f"150 Opening {client.data_type} mode data connection for {filename} ({os.path.getsize(filepath)} bytes).\n".encode())
+                    client.socket_data_ready.wait()
 
                     with open(filepath, 'rb') as f:
                         client.socket_data.send(f.read())
@@ -317,7 +358,6 @@ class SimpleFTP:
 
         elif cmd == "STOR":
 
-            client.socket_data_ready.wait()
             filepath, new_dir = self.get_new_path(arg, client.current_dir)
             #filename = os.path.basename(filepath)
             #dirpath = os.path.dirname(fullpath)
@@ -326,6 +366,7 @@ class SimpleFTP:
 
                 client.socket.send("150 Ok to send data.\n".encode())
                 self.print_debug("150 Ok to send data.\n".encode())
+                client.socket_data_ready.wait()
 
                 with open(filepath, 'wb') as f:
                     while True:
@@ -389,12 +430,15 @@ class SimpleFTP:
 
     def create_update_client(self, s, address):
 
+        self.print_debug(f"create_update_client")
+        
         idx = -1
         for i in range(len(self.clients)):
             if self.clients[i].address[0] == address[0]:
                 idx = i
 
         if idx == -1:
+            self.print_debug(f"client found")
             c = Client(s, address)
             self.clients.append(c)
             idx = len(self.clients) - 1
@@ -403,7 +447,10 @@ class SimpleFTP:
         else:
             self.print_debug(f"Re-Connected to client: {address}")
 
-            self.clients[idx].socket.shutdown(socket.SHUT_WR)
+            self.print_debug(f"{self.clients[idx].socket}")
+
+            if self.clients[idx].socket:
+                self.clients[idx].socket.shutdown(socket.SHUT_WR)
             self.clients[idx].socket.close()
             self.clients[idx].thread.join()
             
@@ -420,8 +467,6 @@ class SimpleFTP:
         self.print_debug("220 SimpleFTP 0.1\n".encode())
 
 
-
-
     def client_handler(self, client):
 
         while True:
@@ -429,18 +474,17 @@ class SimpleFTP:
             try:
                 data = client.socket.recv(1024)
 
-            except Exception as e:
-                #print(f"Exception : {e}")
-                self.print_debug("Close client")
-                break
-
-            if data:
-                data = data.decode('utf-8').strip()
-                self.handle(client, data)
+                if data:
+                    data = data.decode('utf-8').strip()
+                    self.handle(client, data)
 
                 if data == "QUIT":
                     break
 
+            except Exception as e:
+                self.print_debug(f"Exception : {e}")
+                self.print_debug("Close client")
+                break
 
 
     def path_starts_with(self, parent_path, child_path):
@@ -460,8 +504,6 @@ class SimpleFTP:
         return new_path, new_dir
 
 
-
-
 parser = argparse.ArgumentParser(description='')
 
 group1 = parser.add_argument_group('Basic options')
@@ -469,7 +511,8 @@ group1.add_argument('-p', '--port', metavar='', type=int, default=21, required=F
 group1.add_argument('-r', '--root-dir', metavar='', default="data", required=False, help='FTP root directory, relative or absolute')
 group1.add_argument('-l', '--login', metavar='', default="anonymous", required=False, help='Login')
 group1.add_argument('-a', '--password', metavar='', default="anonymous", required=False, help='Password')
-group1.add_argument('-d', '--debug', action='store_true', required=False, help='Output debug informations')
+group1.add_argument('-s', '--tls', action='store_true', default=False, required=False, help='Enable TLS')
+group1.add_argument('-d', '--debug', action='store_true', default=False, required=False, help='Output debug informations')
 args = parser.parse_args()
 
-ftp = SimpleFTP(port=args.port, root_dir=args.root_dir, login=args.login, password=args.password, debug=args.debug)
+ftp = SimpleFTP(port=args.port, root_dir=args.root_dir, login=args.login, password=args.password, tls=args.tls, debug=args.debug)

@@ -22,6 +22,7 @@ Now in two flavour :
 - Tested against tnftp, gFtp, Filezilla
 - PASV and EPSV modes
 - Multiple clients at once (not tested but I feel lucky)
+- TLS
 
 
 #### Basic options
@@ -41,11 +42,11 @@ Password to use (Default is anonymous)
 ##### -d / --debug
 Output debug informations
 
+##### -s / --tls
+Enable TLS
+
 
 #### Todo
 
-full-server :
-- wait to the socket_data to be ready
-- fix /.. is the current directory
 - add CDUP, MKDIR, DELE
-- add TLS support
+- fix TLS with FileZilla 
