@@ -1,11 +1,5 @@
 This is a collection of small python scripts I made.
 
-## BinPatcher
-Ultra basic library to easily open, edit and save any file in binary mode.
-
-## bof
-Buffer overflow exploit tools
-
 ## BrutePost
 A simple but flexible HTTP POST bruteforcer.
 
@@ -15,17 +9,29 @@ Web upload fuzzer
 ## LFI Fuzzer
 A script to find and exploit LFI/RFI vulnerabilities with handy options.
 
-## PayloadEncoder
-Basic payload encoder.
+## SerialTester
+Basic I/O communications with your serial devices.
 
-## Process
-Simple examples how to interact with processes in Python.
+## SimpleFTP
+FTP server (and a small client) from scratch.
+
+## SimpleIRC
+IRC client from scratch.
+
+## SQLi
+Basic script to exploit an SQL injection.
 
 ## SQLi
 Basic script to exploit an SQL injection.
 
 ## UserGen
 Username list generator, mainly aimed to Active Directory but can be used for anything.
+
+## VigenereSolver
+Vigenere cypher solver
+
+## WordlistGenerator
+A simple and pretty powerful wordlist generator
 
 ## Xortool
 Xor cypher solver
