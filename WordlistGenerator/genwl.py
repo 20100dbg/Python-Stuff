@@ -1,7 +1,9 @@
-import sys
-import string
-import itertools
+#!/usr/bin/env python3
 import argparse
+import itertools
+import os
+import string
+import sys
 
 def classic_permutations(arrays, filename):
     handle = open(filename, 'w') if filename != "-" else sys.stdout
@@ -64,89 +66,151 @@ def columns_permutations(arrays, columns, filename):
         handle.close()
 
 def get_alphabet_from_class(class_name):
-    if class_name == "ascii_letters" or class_name == "letters":
+    if class_name in ["ascii_letters", "letters", "alpha"]:
         return string.ascii_letters
-    elif class_name == "ascii_lowercase" or class_name == "lower":
+    elif class_name in ["ascii_lowercase", "lower", "l"]:
         return string.ascii_lowercase
-    elif class_name == "ascii_uppercase" or class_name == "upper":
+    elif class_name in ["ascii_uppercase", "upper", "u"]:
         return string.ascii_uppercase
-    elif class_name == "digits" or class_name == "digits":
+    elif class_name in ["digits", "d"]:
         return string.digits
-    elif class_name == "hexdigits" or class_name == "hexdigits":
+    elif class_name in ["hexdigits", "hex", "h"]:
         return string.hexdigits
-    elif class_name == "punctuation" or class_name == "punctuation":
+    elif class_name == "punctuation":
         return string.punctuation
-    elif class_name == "printable" or class_name == "printable":
+    elif class_name == "printable":
         return string.printable
     else:
         return ""
+
+def error(msg):
+    print(msg)
+    exit(1)
 
 def parse_custom_args(args):
     arrays = []
 
     for arg in args:
-        flag = arg[0:1]
-        value = arg[2:]
+
+        flag_start = 1 if arg[0] == "-" else 0
+
+        flag = arg[flag_start:flag_start+1]
+        value = arg[flag_start+2:]
+
 
         if flag == "f":
-            wordlist = open(value, 'r').read().splitlines()
+            file_arr = value.split(',')
 
-        else:
-            if flag == "r":
-                range_arr = value.split('-')
-                if len(range_arr) == 1:
-                    range_arr.insert(0, '0')
+            if not os.path.isfile(file_arr[0]):
+                error(f"{file_arr[0]} file not found")
 
-                wordlist = [str(x) for x in range(int(range_arr[0]), int(range_arr[1])+1)]
+            if len(file_arr) > 1:
 
-            elif flag == "c":
-                class_args = value.split('*')
-                classes = class_args[0].split('+')
-                nb = 1 if len(class_args) == 1 else int(class_args[1])
+                if file_arr[1] not in "lucr":
+                    print(f"Tweak {file_arr[1]} unknown, ignoring")
+                wordlist = []
 
-                alpha = "".join([get_alphabet_from_class(c) for c in classes])
-
-                #remove duplicates and sort because set -> list randomly scrambles order
-                tmp_alpha = list(set(alpha))
-                tmp_alpha.sort()
-                alpha = "".join(tmp_alpha)
-
-                for _ in range(nb):
-                    arrays.append(alpha)
-
-                continue
-
-            elif flag == "w":
-                wordlist = [value]
-
-            elif flag == "s":
-                wordlist = value
+                for line in open(file_arr[0], 'r').read().splitlines():
+                    if file_arr[1] == 'l':
+                        wordlist.append(line.lower())
+                    elif file_arr[1] == 'u':
+                        wordlist.append(line.upper())
+                    elif file_arr[1] == 'c':
+                        wordlist.append(line.capitalize())
+                    elif file_arr[1] == 'r':
+                        wordlist.append(line[::-1])
+                    else:
+                        wordlist.append(line)
 
             else:
-                continue
+                wordlist = open(file_arr[0], 'r').read().splitlines()
 
-            wordlist = list(wordlist)
+        elif flag == "r":
+            range_arr = value.split('-')
+            if len(range_arr) == 1:
+                range_arr.insert(0, '0')
+
+            try:
+                range_start = int(range_arr[0])
+                range_end = int(range_arr[1])
+            except Exception as e:
+                error(f"{value} is not a valid range (not an integer ?)")
+
+            wordlist = [str(x) for x in range(range_start, range_end+1)]
+
+        elif flag == "c":
+            class_args = value.split('*')
+            classes = class_args[0].split('+')
+            nb = 1 if len(class_args) == 1 else int(class_args[1])
+
+            alpha = "".join([get_alphabet_from_class(c) for c in classes])
+
+            #remove duplicates and sort because set -> list randomly scrambles order
+            tmp_alpha = list(set(alpha))
+            tmp_alpha.sort()
+            alpha = "".join(tmp_alpha)
+
+            for _ in range(nb):
+                arrays.append(alpha)
+
+            continue
+
+        elif flag == "w":
+            wordlist = [value]
+
+        elif flag == "s":
+            wordlist = list(value)
+
+        else:
+            print(f"Flag {flag} unknown, ignoring {flag}={value}")
+            continue
 
         arrays.append(wordlist)
 
     return arrays
 
 
-parser = argparse.ArgumentParser(formatter_class=argparse.RawTextHelpFormatter)
-parser.add_argument("-p", "--permute", metavar='', help="Columns to permute: all or x,y or x,y,z,...")
-parser.add_argument("-o", "--output", metavar='', required=True, help="File to write")
-parser.add_argument("-c", "--columns", metavar='', required=True, nargs=argparse.REMAINDER,
-    help="""f=FILENAME\t\t\tf=wordlist.txt\t\tRead a file, each line as a value
-r=START-END or r=END\tr=1000-2000 or r=10\tGenerates a range from START to END or from 0 to END
-w=WORD\t\t\tw=Passw0rd123\t\tUse WORD, as is
-s=CHARS\t\t\ts=abc^@'123\t\tSplit every char in CHARS
+def print_columns_help():
+    return """
+f=FILE or f=FILE,x\tf=wordlist.txt,l\tRead a file, each line as a value, with optional tweak :
+    l = lower
+    u = upper
+    c = capitalize
+    r = reverse
+
 c=CLASS or c=CLASS*x\tc=digits or c=digits*3\tPython's string contants: 
-                                                                        ascii_letters   ascii_lowercase ascii_uppercase
-                                                                        digits          hexdigits       punctuation
-                                                                        printable
-    """)
+    ascii_letters, letters, alpha : [a-zA-Z]
+    ascii_lowercase, lower, l : [a-z]
+    ascii_uppercase, upper, u : [A-Z]
+    digits, d : [0-9]
+    hexdigits, h : [0-9a-fA-F]
+    punctuation : !"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~
+    printable : 0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~ \\t\\n\\r\\x0b\\x0c
+
+r=START-END or r=END\tr=1000-2000 or r=10\tGenerates a range from START to END or from 0 to END
+
+w=WORD\t\t\tw=Passw0rd123\t\tUse WORD, as is
+
+s=CHARS\t\t\ts=abc^@'123\t\tSplit every char in CHARS
+"""
+
+parser = argparse.ArgumentParser(description="Wordlist generator", add_help=False)
+parser.add_argument("-p", "--permute", metavar='', help="Columns to permute: all or x,y or x,y,z,...")
+parser.add_argument("-o", "--output", metavar='', default="-", help="File to write")
+parser.add_argument("-c", "--columns", metavar='', help="f=FILE r=2000-2020", nargs=argparse.REMAINDER)
+parser.add_argument("-h", "--help", action="store_true", help=argparse.SUPPRESS)
 
 args, custom = parser.parse_known_args()
+
+if not args.help and not args.columns:
+    print("-c/--columns argument is required\n")
+    args.help = True
+
+if args.help:
+    parser.print_help()
+    print(print_columns_help())
+    exit()
+
 
 arrays = parse_custom_args(args.columns)
 
