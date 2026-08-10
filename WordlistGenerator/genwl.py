@@ -57,6 +57,9 @@ def build_columns_permutations(arrays, columns):
 def columns_permutations(arrays, columns, filename):
     columns = [int(col)-1 for col in columns.split(',')]
 
+    if max(columns)+1 > len(arrays):
+        error(f"Column {max(columns)+1} not found")
+
     handle = open(filename, 'w') if filename != "-" else sys.stdout
     for arr in build_columns_permutations(arrays, columns):
         for p in itertools.product(*arr):
@@ -99,7 +102,7 @@ def parse_custom_args(args):
 
 
         if flag == "f":
-            file_arr = value.split(',')
+            file_arr = value.split(':')
 
             if not os.path.isfile(file_arr[0]):
                 error(f"{file_arr[0]} file not found")
@@ -172,7 +175,7 @@ def parse_custom_args(args):
 
 def print_columns_help():
     return """
-f=FILE or f=FILE,x\tf=wordlist.txt,l\tRead a file, each line as a value, with optional tweak :
+f=FILE or f=FILE:x\tf=wordlist.txt,l\tRead a file, each line as a value, with optional tweak :
     l = lower
     u = upper
     c = capitalize

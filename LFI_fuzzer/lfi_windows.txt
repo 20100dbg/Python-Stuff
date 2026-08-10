@@ -1,0 +1,10 @@
+#Windows
+/Windows/win.ini
+C:/Windows/win.ini
+/inetpub/wwwroot/web.config
+/Windows/system32/inetsrv/config/applicationHost.config
+/Windows/system32/inetsrv/config/schema/ASPNET_schema.xml
+/System32/Inetsrv/metabase.xml
+/xampp/apache/conf/httpd.conf
+/xampp/php/php.ini
+/xampp/mysql/bin/my.ini
