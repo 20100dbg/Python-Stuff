@@ -397,7 +397,7 @@ def main():
 
     group2 = parser.add_argument_group('Fuzz parameters')
     group2.add_argument('-D', '--depth', type=int, default=10, help='Number of times going up in directory tree')
-    group2.add_argument('-e', '--encode', type=int, default=0, choices=[0,1,2,3,4,5], help='0 : no encoding, 1 : normal encoding, 2 : double encoding')
+    group2.add_argument('-e', '--encode', type=int, default=0, choices=[0,1,2,3,4,5], help="0: no encoding, 1: encode all but alphanum and dot, 2: double encode all but alphanum and dot, 3: encode all but alphanum, 4: encode all, 5: double encode all")
     group2.add_argument('-p', '--prefix', default='', help='Real of a fake path to prefix to payload')
     group2.add_argument('-n', '--null', action='store_true', help='Add a null char at the URL end')
     group2.add_argument('-v', '--variant', type=int, default=0, choices=[0,1,2,999], help='Traversal method : 0=../ 1=..// 2=....// 999=random')
@@ -473,16 +473,15 @@ def main():
         else:
             args.proxy = {'http': args.proxy}
 
-
     if args.stress:
         stress(args, "/etc/passwd")
         exit()
 
     with open(args.wordlist, 'r') as f:
 
-        for original_line in f:
+        for line in f:
 
-            line = processed_line = original_line = original_line.strip()
+            line = output_line = line.strip()
 
             if not line or line[0] == "#":
                 continue
@@ -490,16 +489,14 @@ def main():
             if "[VAR]" in line and not args.var:
                 continue
 
+            line = output_line = line.replace("[VAR]", args.var)
+
             if args.depth > 0 and line[0] == "/":
                 line = line[1:]
-
-            processed_line = original_line.replace("[VAR]", args.var)
-
 
             payload = build_payload(line, args)
 
             status_code, lines, words, size, text, duration = do_query(args, payload)
-
 
             if not result_filtered(args, status_code, lines, words, size, text, duration) and \
                     result_match(args, status_code, lines, words, size, text, duration):
@@ -507,10 +504,10 @@ def main():
                 if args.debug:
                     print_query(args, payload)
 
-                print(f'{processed_line[-60:]:<60} [Status: {status_code}, Size: {size}, Words: {words}, Lines: {lines}, Duration: {duration}ms]')
+                print(f'{output_line[-30:]:<30} [Status: {status_code}, Size: {size}, Words: {words}, Lines: {lines}, Duration: {duration}ms]')
                 
                 if args.od:
-                    write_file(args.od, processed_line, text)
+                    write_file(args.od, output_line, text)
 
 
 if __name__ == "__main__":
