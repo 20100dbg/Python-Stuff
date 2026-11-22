@@ -1,6 +1,19 @@
 # LFI Fuzzer
 A script to find and exploit LFI/RFI vulnerabilities with handy options.
 
+## Dependencies
+
+lfi_fuzzer only need [requests library](https://pypi.org/project/requests/)
+
+```
+# Install with pip
+python -m venv venv
+source venv/bin/activate
+pip install requests
+
+# Install/run with uv
+uv run lfi_fuzzer.pu
+```
 
 ## How to use
 
