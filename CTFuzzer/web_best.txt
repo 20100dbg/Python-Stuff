@@ -1,0 +1,4 @@
+admin
+status
+.git
+backup.zip
