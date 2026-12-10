@@ -42,8 +42,14 @@ def load(filename):
     return filename.split(",")
 
 
-def browse_urls_search_urls(urls):
-    urls_to_parse = list(urls)
+def is_url_from_same_domain(url, allowed):
+    u = urlsplit(url)    
+    url = u.netloc.split(":")[0]
+    return url in allowed
+
+
+def browse_urls_search_urls(url, allowed_domains):
+    urls_to_parse = [url]
     urls_parsed: set[str] = set()
     found_urls_tree: dict[str, list[str]] = {}
     found_urls: list[str] = []
@@ -54,14 +60,9 @@ def browse_urls_search_urls(urls):
         res = request("GET", url)
 
         raw_extracted = extract_urls_from_page(res.text, base_url=url)
-        # for item in raw_extracted:
-        #     print(f"[{item['tag']}:{item['attr']}] {item['url']}")
+        extracted_urls = [item["url"] for item in raw_extracted if item["raw"] != "/" and is_url_from_same_domain(item["url"], allowed_domains)]
 
-        print(raw_extracted)
-        exit()
-
-        extracted_urls = [item["url"] for item in raw_extracted if item["raw"] != "/"]
-        filtered_urls = keep_dirname_urls(extracted_urls)
+        filtered_urls = get_url_without_filename(extracted_urls)
         all_urls = all_urls + extracted_urls
 
         found_urls_tree[url] = filtered_urls
@@ -160,15 +161,22 @@ def extract_html_comments(html: str) -> list[str]:
     return list(set(comments))
 
 
-def keep_root_urls(urls):
+def get_root_urls(urls):
     tmp_urls = []
     for url in urls:
         u = urlsplit(url)
         tmp_urls.append(f"{u.scheme}://{u.netloc}/")
     return list(set(tmp_urls))
 
+def get_ip_and_domains(urls):
+    tmp_urls = []
+    for url in urls:
+        u = urlsplit(url)
+        tmp_urls.append(u.netloc.split(":")[0])
+    return list(set(tmp_urls))
 
-def keep_dirname_urls(urls):
+
+def get_url_without_filename(urls):
     tmp_urls = []
     for url in urls:
         u = urlsplit(url)
@@ -176,17 +184,21 @@ def keep_dirname_urls(urls):
     return list(set(tmp_urls))
 
 
-def watch_headers(res):
+def watch_headers(url):
+    res = request("GET", url)
     interesting_headers = ['server', 'set-cookie']
+
+    found_headers = []
 
     for header in res.headers:
         if header.lower() in interesting_headers or header.lower()[0:2] == "x-":
-            print(f"{header}: {res.headers}")
+            found_headers.append(f"{header}: {res.headers[header]}")
+
+    return found_headers
 
 
 def request(method, url, **kwargs):
     res = s.request(method, url, timeout=2, allow_redirects=False, verify=False, **kwargs)
-    watch_headers(res)
     time.sleep(delay)
     return res
 
@@ -269,40 +281,20 @@ def compare_requests(reference_res, res):
     return result
 
 
-def test_methods(urls):
-    for url in urls:
-        print(f"\n[*] Target: {url}\n")
+def test_methods(url):
 
-        reference_res = request("GET", url)
+    results = []        
+    reference_res = request("GET", url)
 
-        for method in ["HEAD", "POST", "TRACE", "OPTIONS"]:
-            res = request(method, url)
+    for method in ["HEAD", "POST", "TRACE", "OPTIONS"]:
+        res = request(method, url)
 
-            result = compare_requests(reference_res, res)
-            if result:
-                print(f"{method} {url}\n{result}")
+        result = compare_requests(reference_res, res)
+        if result:
+            results.append(f"{method} {url}\n{result}")
 
+    return results
 
-def test_params(urls, params, filters="", default_value=None):
-    default_value = "FUZZ" if not default_value else default_value
-    for url in urls:
-        cmd = f"ffuf -u {url}?{default_value}={default_value} -d {default_value}={default_value} -w {params} {filters} 2>/dev/null"
-        print(cmd)
-        os.system(cmd)
-
-
-def whatweb(urls):
-    for url in urls:
-        cmd = f"whatweb --url {url}"
-        print(cmd)
-        os.system(cmd)
-
-
-def ffuf(urls, wordlist, filters=""):
-    for url in urls:
-        cmd = f"ffuf -u {url}FUZZ -w {wordlist} {filters} 2>/dev/null"
-        print(cmd)
-        os.system(cmd)
 
 
 def fix_urls(urls):
@@ -364,80 +356,122 @@ def merge_lists(list_a, list_b):
 parser = argparse.ArgumentParser()
 parser.add_argument("-u", "--urls", required=True, help="Target URL or file of URLs")
 parser.add_argument("-d", "--delay", type=int, default=200, help="Delay in ms between two requests")
-parser.add_argument("-c", "--cumulative", action="store_true", help="Add discovered URLs to the current scan")
 args = parser.parse_args()
 
 urls = load(args.urls)
 urls = fix_urls(urls)
-root_urls = keep_root_urls(urls)
+root_urls = get_root_urls(urls)
+ip_and_domains = get_ip_and_domains(urls)
 
 delay = args.delay / 1000
 default_filter = f"-t 1 -p {delay} -H 'User-Agent: Mozilla/5.0'"
 
+
 print(f"Loaded {len(urls)} URLs")
 
-
 if "N" != input("\nAnalyze robots.txt (Y/N) [Y]: ").upper():
+    nb_found = 0
+
     for url in root_urls:
         res = request("GET", urljoin(url, "robots.txt"))
 
-        robots_urls, comments = extract_urls_from_robots(res.text, base_url=url)
-        added, duplicate, deleted = compare_lists(urls, robots_urls)
+        if res.text:
+            nb_found += 1
 
-        print(f"Found {len(robots_urls)} URLs")
-        print("\n".join(robots_urls))
-        
-        if comments:
-            comments_text = "\n".join(comments)
-            print(f"BEGIN COMMENTS\n{comments_text}\nEND COMMENTS")
+            robots_urls, comments = extract_urls_from_robots(res.text, base_url=url)
+            added, duplicate, deleted = compare_lists(urls, robots_urls)
 
-        if args.cumulative and len(added) > 0:
-            urls = merge_lists(urls, added)
+            print(f"[*] {url}")
+            print(f"Found {len(robots_urls)} URLs, {len(added)} new")
+            print("\n".join(robots_urls))
+            
+            if comments:
+                comments_text = "\n".join(comments)
+                print(f"\nBEGIN COMMENTS\n{comments_text}\nEND COMMENTS")
 
-    root_urls = keep_root_urls(urls)
+
+    if nb_found > 0:
+        root_urls = get_root_urls(urls)
+    else:
+        print("[-] No robots.txt file found")
 
 
 if "N" != input("\nAnalyze sitemap.xml (Y/N) [Y]: ").upper():
+    nb_found = 0
+
     for url in root_urls:
-        res = request("GET", urljoin(url, "sitemap.xml"))
+        full_url = urljoin(url, "sitemap.xml")
+        res = request("GET", full_url)
+
         if res.text:
-            print("Found sitemap.xml")
+            nb_found += 1
+
+            print(f"[*] {full_url}")
             print(res.text)
 
 
 if "N" != input("\nSearch URLs recursively (Y/N) [Y]: ").upper():
-    all_urls, found_urls = browse_urls_search_urls(urls)
-    added, duplicate, deleted = compare_lists(urls, found_urls)
+    
+    for url in root_urls:
 
-    print(f"Found {len(found_urls)} URLs")
-    print("\n".join(found_urls))
-    print("\n".join(all_urls))
-
-    if args.cumulative and len(added) > 0:
-        urls = merge_lists(urls, added)
-        root_urls = keep_root_urls(urls)
+        all_urls, found_urls = browse_urls_search_urls(url, ip_and_domains)
+        
+        if all_urls:
+            added, duplicate, deleted = compare_lists(urls, found_urls)
+        
+            print(f"[*] {url}")
+            print(f"Found {len(found_urls)} URLs, {len(added)} new")
+            print("\n".join(found_urls))
+            print()
+            #print("\n".join(all_urls))
 
 
 if "N" != input("\nRun whatweb on root URLs (Y/N) [Y]: ").upper():
-    whatweb(root_urls)
+    
+    for url in root_urls:
+        found_headers = watch_headers(url)
+
+        if found_headers:
+            print(f"[*] {url}")
+            print("\n".join(found_headers))
+            print()
+
+        cmd = f"whatweb {url}"
+        print(cmd)
+        os.system(cmd)
 
 
 if "N" != input("\nTest HTTP methods (Y/N) [Y]: ").upper():
-    test_methods(urls)
+
+    for url in urls:
+        result = test_methods(url)
+
+        if result:
+            print(f"\n[*] Target: {url}\n")
+            print("\n".join(result))
 
 
 if "N" != input("\nTest parameters (Y/N) [Y]: ").upper():
-    params = input("Select wordlist or enter comma-separated params (e.g., p1,p2,p3) [burp-parameter-names.txt]: ").strip()
-    params = "burp-parameter-names.txt" if not params else params
+    wordlist = input("Wordlist [burp-parameter-names.txt]: ").strip()
+    wordlist = "burp-parameter-names.txt" if not wordlist else wordlist
 
-    ffuf_filters = input(f"ffuf filters [{default_filter}]: ").strip() or default_filter
-    test_params(urls, params, ffuf_filters)
+    filters = input(f"ffuf filters [{default_filter}]: ").strip() or default_filter
+    
+    for url in urls:
+        cmd = f"ffuf -u {url}?FUZZ=FUZZ -d FUZZ=FUZZ -w {wordlist} {filters} 2>/dev/null"
+        print(cmd)
+        os.system(cmd)
 
 
-if "N" != input("\nFuzz paths using web_best.txt (Y/N) [Y]: ").upper():
-    wordlist = "web_best.txt"
-    ffuf_filters = input(f"ffuf filters [{default_filter}]: ").strip() or default_filter
-    ffuf(urls, wordlist, ffuf_filters)
+if "N" != input("\nDirectory bruteforcing (Y/N) [Y]: ").upper():
+    wordlist = input("Wordlist [web_best.txt]: ").strip()
+    wordlist = "web_best.txt" if not wordlist else wordlist
+    filters = input(f"ffuf filters [{default_filter}]: ").strip() or default_filter
+    
+    for url in urls:
+        cmd = f"ffuf -u {url}FUZZ -w {wordlist} {filters} 2>/dev/null"
+        print(cmd)
+        os.system(cmd)
 
 
 if "N" != input("\nSearch HTML comments (Y/N) [Y]: ").upper():
@@ -446,7 +480,7 @@ if "N" != input("\nSearch HTML comments (Y/N) [Y]: ").upper():
         comments = extract_html_comments(res.text)
 
         if comments:
-            print(url)
+            print(f"[*] {url}")
             print("\n".join(comments))
 
 print()
