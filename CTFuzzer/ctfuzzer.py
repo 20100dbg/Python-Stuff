@@ -4,7 +4,7 @@ import os
 import re
 import string
 import time
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup, Comment
 from Levenshtein import ratio
@@ -35,11 +35,7 @@ JS_URL_REGEX = re.compile(
     r"""(?:"|'|`)((?:https?://[^\s"'`<>]+|\.{0,2}/[A-Za-z0-9_./?=&%-]+))(?:"|'|`)"""
 )
 
-IGNORE_EXT = ["css","jpg","jpeg","png","gif","svg"]
-
-
 s = requests.Session()
-
 
 def load(filename):
     if not filename:
@@ -119,7 +115,8 @@ def discover_urls_and_dirs(url, allowed_domains, js_hints):
     queued_or_visited: set[str] = {url}
     visited: set[str] = set()
     all_urls: list[str] = []
-    hints = {}
+    possible_urls = {}
+    comments = []
     #hints: list[str] = []
 
     while queue:
@@ -146,10 +143,10 @@ def discover_urls_and_dirs(url, allowed_domains, js_hints):
             ]
 
             all_urls = merge_lists(all_urls, filtered_js_urls)
-            #hints = merge_lists(hints, res_obj.get("hint_lines", []))
+            #possible_urls = merge_lists(possible_urls, res_obj.get("hint_lines", []))
             
             if res_obj["hint_lines"]:
-                hints[current_url] = res_obj["hint_lines"]
+                possible_urls[current_url] = res_obj["hint_lines"]
             continue
 
         raw_extracted = extract_urls_from_page(res.text, base_url=current_url)
@@ -159,18 +156,17 @@ def discover_urls_and_dirs(url, allowed_domains, js_hints):
             if item["raw"] != "/" and is_url_from_same_domain(item["url"], allowed_domains)
         ]
 
+        comments = extract_html_comments(res.text)
+
         # Keep full URLs for downstream checks (forms, comments, methods, fuzzing)
         all_urls = merge_lists(all_urls, extracted_urls)
-
-        # Derive directory URLs for crawling without mutating original endpoints
-        dir_urls = get_parent_dirs(extracted_urls)
 
         for next_url in all_urls:
             if next_url not in queued_or_visited and not is_ignored_file(next_url):
                 queued_or_visited.add(next_url)
                 queue.append(next_url)
 
-    return sorted(all_urls), hints
+    return sorted(all_urls), possible_urls, comments
 
 
 def extract_urls_from_page(
@@ -302,7 +298,7 @@ def http_request(method, url, **kwargs):
         res = s.request(method, url, timeout=2, allow_redirects=False, verify=False, **kwargs)
         time.sleep(delay)
         return res
-    except requests.RequestException:
+    except requests.RequestException as err:
         return None
 
 
@@ -389,15 +385,19 @@ def probe_http_methods(url):
     results = []        
     reference_res = http_request("GET", url)
 
-    for method in ["HEAD", "POST", "TRACE", "OPTIONS"]:
+    if not reference_res:
+        return None
+
+    for method in ["HEAD", "POST", "TRACE", "OPTIONS", "PUT", "PATCH", "DELETE", "AAAA"]:
         res = http_request(method, url)
         if res:
             result = compare_responses(reference_res, res)
             if result:
                 results.append(f"{method} {url}\n{result}")
             else:
-                print(f"[-] {method}: nothing found")
-
+                results.append(f"[-] {method}: nothing found")
+        else:
+            results.append(f"[-] {method}: couldn't connect")
 
     return results
 
@@ -469,7 +469,6 @@ def ask_yn(prompt: str, default: bool = True) -> bool:
         print("Please enter 'y' or 'n'.")
 
 
-
 def emit(message: str = "", *, to_console: bool = True) -> None:
     if to_console or out_file is None:
         print(message)
@@ -477,13 +476,35 @@ def emit(message: str = "", *, to_console: bool = True) -> None:
         out_file.write(f"{message}\n")
         out_file.flush()
 
+
+def normalize_target_url(url: str) -> str:
+    parts = urlsplit(url.strip())
+    if not parts.scheme or not parts.netloc:
+        return url.strip()
+
+    path = parts.path if parts.path else "/"
+    return urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
+
+
+def fix_urls(urls: list[str]) -> list[str]:
+    return [normalize_target_url(u) for u in urls]
+
+def get_ffuf_output(p):
+    if args.output:
+        return f"-of md -o ffuf_{p}_{args.output}"
+    else:
+        return ""
+
+
 parser = argparse.ArgumentParser()
 parser.add_argument("url", nargs="?", help="Target URL or file of URLs")
 parser.add_argument("-u", "--urls", help="Target URL or file of URLs")
-parser.add_argument("-d", "--delay", type=int, default=200, help="Delay in ms between two requests")
+parser.add_argument("-d", "--delay", type=int, default=100, help="Delay in ms between two requests")
 parser.add_argument("-a", "--add", action="store_true", help="Add found URLs to scans")
 parser.add_argument("-o", "--output", help="Save output to a text file")
 args = parser.parse_args()
+
+param_value = "whoami;dir;id;ls"
 
 out_file = open(args.output, "w", encoding="utf-8") if args.output else None
 
@@ -492,14 +513,15 @@ if not urls:
     parser.error("Provide a target URL/file positionally or via -u/--urls.")
 
 urls = load(urls)
-
+urls = fix_urls(urls)
 root_urls = get_root_urls(urls)
 allowed_hosts = extract_hosts(urls)
+parent_dirs = get_parent_dirs(urls)
 
 js_hints = load("js_hints.txt")
 
 delay = args.delay / 1000
-default_ffuf_opts = f"-t 1 -p {delay} -H 'User-Agent: Mozilla/5.0'"
+default_ffuf_opts = f"-t 2 -p {delay} -H 'User-Agent: Mozilla/5.0'"
 
 
 emit(f"Loaded {len(urls)} URLs")
@@ -559,7 +581,7 @@ if ask_yn("\nSearch URLs recursively"):
     
     for url in root_urls:
 
-        found_urls, hints = discover_urls_and_dirs(url, allowed_hosts, js_hints)
+        found_urls, possible_urls, comments = discover_urls_and_dirs(url, allowed_hosts, js_hints)
         
         if found_urls:
             added, duplicate, deleted = compare_lists(urls, found_urls)
@@ -569,10 +591,14 @@ if ask_yn("\nSearch URLs recursively"):
             emit("\n".join(found_urls))
             emit()
 
-            if hints:
-                for h in hints:
-                    emit(f"\n[*] {h}")
-                    emit("\n".join(hints[h]))
+            if possible_urls:
+                for p_url in possible_urls:
+                    emit(f"\n[*] {p_url}")
+                    emit("\n".join(possible_urls[p_url]))
+            
+            if comments:
+                emit(f"\n{comments}")
+
 
             if args.add:
                 urls = merge_lists(urls, found_urls)
@@ -591,6 +617,8 @@ if ask_yn("\nRun whatweb on root URLs"):
             emit()
 
         cmd = f"whatweb {url}"
+        if args.output:
+            cmd = cmd + ">> " + args.output
         emit(cmd)
         os.system(cmd)
 
@@ -612,7 +640,7 @@ if ask_yn("\nTest parameters"):
     filters = input(f"ffuf filters [{default_ffuf_opts}]: ").strip() or default_ffuf_opts
     
     for url in urls:
-        cmd = f"ffuf -u {url}&FUZZ=FUZZ -d FUZZ=FUZZ -w {wordlist} {filters} -ac 2>/dev/null"
+        cmd = f"ffuf -u '{url}?&FUZZ={param_value}' -d 'FUZZ={param_value}' -w {wordlist} {filters} -ac {get_ffuf_output("params")} 2>/dev/null"
         emit(cmd)
         os.system(cmd)
 
@@ -622,22 +650,10 @@ if ask_yn("\nDirectory bruteforcing"):
     wordlist = "web_best.txt" if not wordlist else wordlist
     filters = input(f"ffuf filters [{default_ffuf_opts}]: ").strip() or default_ffuf_opts
     
-    for url in urls:
-        cmd = f"ffuf -u {url}FUZZ -w {wordlist} {filters} -ac 2>/dev/null"
+    for url in parent_dirs:
+        cmd = f"ffuf -u {url}FUZZ -w {wordlist} {filters} -ac {get_ffuf_output("dir")} 2>/dev/null"
         emit(cmd)
         os.system(cmd)
-
-
-if "N" != input("\nSearch HTML comments").upper():
-    for url in urls:
-        res = http_request("GET", url)
-
-        if res and res.text:
-            comments = extract_html_comments(res.text)
-
-            if comments:
-                emit(f"[*] {url}")
-                emit("\n".join(comments))
 
 emit()
 emit("All done.")
