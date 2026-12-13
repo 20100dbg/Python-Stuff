@@ -3,6 +3,7 @@
 .hg
 .env
 .well-known
+.well-known/security.txt
 robots.txt
 sitemap.xml
 config.php

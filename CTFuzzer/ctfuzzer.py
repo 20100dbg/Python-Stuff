@@ -2,6 +2,7 @@
 import argparse
 import os
 import re
+import string
 import time
 from urllib.parse import urljoin, urlsplit
 
@@ -29,6 +30,14 @@ URL_ATTRS: dict[str, tuple[str, ...]] = {
     "form": ("action",),
     "base": ("href",),
 }
+
+JS_URL_REGEX = re.compile(
+    r"""(?:"|'|`)((?:https?://[^\s"'`<>]+|\.{0,2}/[A-Za-z0-9_./?=&%-]+))(?:"|'|`)"""
+)
+
+IGNORE_EXT = ["css","jpg","jpeg","png","gif","svg"]
+
+
 s = requests.Session()
 
 
@@ -43,37 +52,125 @@ def load(filename):
 
 
 def is_url_from_same_domain(url, allowed):
-    u = urlsplit(url)    
-    url = u.netloc.split(":")[0]
-    return url in allowed
+    host = urlsplit(url).hostname
+    if not host:
+        return False
+
+    host = host.lower()
+
+    for entry in allowed:
+        target = entry.strip().lower().lstrip(".")
+        if not target:
+            continue
+
+        if host == target or host.endswith(f".{target}"):
+            return True
+
+    return False
+
+def extract_urls_from_script(txt, js_hints):
+    quoted_matches = sorted(set(JS_URL_REGEX.findall(txt)))
+
+    hint_lines: list[str] = []
+    for line in txt.splitlines():
+        line_stripped = line.strip()
+        if not line_stripped or len(line_stripped) > 300:
+            continue
+        if any(hint in line_stripped for hint in js_hints):
+            hint_lines.append(line_stripped)
+
+    return {
+        "urls_and_paths": quoted_matches,
+        "hint_lines": hint_lines,
+    }
+
+IGNORE_EXT = {"css","jpg","jpeg","png","gif","webp","svg","ico","woff","woff2","ttf","eot","mp4","webm","mp3","wav","pdf","zip","tar","gz"}
+SCRIPT_EXT = {"js", "mjs", "cjs"}
+TEXT_EXT = {"txt", "json", "xml", "map", "csv"}
 
 
-def browse_urls_search_urls(url, allowed_domains):
-    urls_to_parse = [url]
-    urls_parsed: set[str] = set()
-    found_urls_tree: dict[str, list[str]] = {}
-    found_urls: list[str] = []
-    all_urls = []
+def get_url_ext(url: str) -> str:
+    path = urlsplit(url).path
+    _, ext = os.path.splitext(path)
+    return ext.lstrip(".").lower()
 
-    while len(urls_to_parse) > 0:
-        url = urls_to_parse.pop(0)
-        res = request("GET", url)
 
-        raw_extracted = extract_urls_from_page(res.text, base_url=url)
-        extracted_urls = [item["url"] for item in raw_extracted if item["raw"] != "/" and is_url_from_same_domain(item["url"], allowed_domains)]
+def is_ignored_file(url: str) -> bool:
+    return get_url_ext(url) in IGNORE_EXT
 
-        filtered_urls = get_url_without_filename(extracted_urls)
-        all_urls = all_urls + extracted_urls
 
-        found_urls_tree[url] = filtered_urls
-        found_urls = found_urls + filtered_urls
-        urls_parsed.add(url)
+def is_script_or_text_response(url: str, res) -> bool:
+    ext = get_url_ext(url)
+    if ext in SCRIPT_EXT or ext in TEXT_EXT:
+        return True
 
-        for next_url in filtered_urls:
-            if next_url not in urls_parsed:
-                urls_to_parse.append(next_url)
+    content_type = (res.headers.get("Content-Type") or "").lower()
+    if "html" in content_type or "xhtml" in content_type:
+        return False
 
-    return all_urls, list(set(found_urls))
+    return any(
+        token in content_type
+        for token in ("javascript", "ecmascript", "text/plain", "application/json")
+    )
+
+
+def discover_urls_and_dirs(url, allowed_domains, js_hints):
+    queue: list[str] = [url]
+    queued_or_visited: set[str] = {url}
+    visited: set[str] = set()
+    all_urls: list[str] = []
+    hints = {}
+    #hints: list[str] = []
+
+    while queue:
+        current_url = queue.pop(0)
+        if current_url in visited:
+            continue
+        visited.add(current_url)
+
+        if is_ignored_file(current_url):
+            continue
+
+        res = http_request("GET", current_url)
+        if res is None or not res.text:
+            continue
+
+        if is_script_or_text_response(current_url, res):
+            res_obj = extract_urls_from_script(res.text, js_hints)
+            resolved_js_urls = [
+                urljoin(current_url, candidate)
+                for candidate in res_obj.get("urls_and_paths", [])
+            ]
+            filtered_js_urls = [
+                u for u in resolved_js_urls if is_url_from_same_domain(u, allowed_domains)
+            ]
+
+            all_urls = merge_lists(all_urls, filtered_js_urls)
+            #hints = merge_lists(hints, res_obj.get("hint_lines", []))
+            
+            if res_obj["hint_lines"]:
+                hints[current_url] = res_obj["hint_lines"]
+            continue
+
+        raw_extracted = extract_urls_from_page(res.text, base_url=current_url)
+        extracted_urls = [
+            item["url"]
+            for item in raw_extracted
+            if item["raw"] != "/" and is_url_from_same_domain(item["url"], allowed_domains)
+        ]
+
+        # Keep full URLs for downstream checks (forms, comments, methods, fuzzing)
+        all_urls = merge_lists(all_urls, extracted_urls)
+
+        # Derive directory URLs for crawling without mutating original endpoints
+        dir_urls = get_parent_dirs(extracted_urls)
+
+        for next_url in all_urls:
+            if next_url not in queued_or_visited and not is_ignored_file(next_url):
+                queued_or_visited.add(next_url)
+                queue.append(next_url)
+
+    return sorted(all_urls), hints
 
 
 def extract_urls_from_page(
@@ -168,7 +265,7 @@ def get_root_urls(urls):
         tmp_urls.append(f"{u.scheme}://{u.netloc}/")
     return list(set(tmp_urls))
 
-def get_ip_and_domains(urls):
+def extract_hosts(urls):
     tmp_urls = []
     for url in urls:
         u = urlsplit(url)
@@ -176,7 +273,7 @@ def get_ip_and_domains(urls):
     return list(set(tmp_urls))
 
 
-def get_url_without_filename(urls):
+def get_parent_dirs(urls):
     tmp_urls = []
     for url in urls:
         u = urlsplit(url)
@@ -184,8 +281,11 @@ def get_url_without_filename(urls):
     return list(set(tmp_urls))
 
 
-def watch_headers(url):
-    res = request("GET", url)
+def get_recon_headers(url):
+    res = http_request("GET", url)
+    if not res:
+        return []
+
     interesting_headers = ['server', 'set-cookie']
 
     found_headers = []
@@ -197,10 +297,13 @@ def watch_headers(url):
     return found_headers
 
 
-def request(method, url, **kwargs):
-    res = s.request(method, url, timeout=2, allow_redirects=False, verify=False, **kwargs)
-    time.sleep(delay)
-    return res
+def http_request(method, url, **kwargs):
+    try:
+        res = s.request(method, url, timeout=2, allow_redirects=False, verify=False, **kwargs)
+        time.sleep(delay)
+        return res
+    except requests.RequestException:
+        return None
 
 
 def diff_strings(ref: str, cur: str) -> str:
@@ -240,7 +343,7 @@ def diff_strings(ref: str, cur: str) -> str:
     return "\n".join(result) + ("\n" if result else "")
 
 
-def compare_requests(reference_res, res):
+def compare_responses(reference_res, res):
     result = ""
     if reference_res.status_code != res.status_code:
         result += f"{reference_res.status_code} => {res.status_code}\n"
@@ -281,24 +384,23 @@ def compare_requests(reference_res, res):
     return result
 
 
-def test_methods(url):
+def probe_http_methods(url):
 
     results = []        
-    reference_res = request("GET", url)
+    reference_res = http_request("GET", url)
 
     for method in ["HEAD", "POST", "TRACE", "OPTIONS"]:
-        res = request(method, url)
+        res = http_request(method, url)
+        if res:
+            result = compare_responses(reference_res, res)
+            if result:
+                results.append(f"{method} {url}\n{result}")
+            else:
+                print(f"[-] {method}: nothing found")
 
-        result = compare_requests(reference_res, res)
-        if result:
-            results.append(f"{method} {url}\n{result}")
 
     return results
 
-
-
-def fix_urls(urls):
-    return [url.rstrip("/") + "/" for url in urls]
 
 
 def extract_urls_from_robots(robots_text: str, base_url: str) -> tuple[list[str], list[str]]:
@@ -334,7 +436,7 @@ def extract_urls_from_robots(robots_text: str, base_url: str) -> tuple[list[str]
         if target and _CLEAN_TARGET_RE.match(target):
             urls.append(urljoin(base_url, target))
 
-    return urls, comments
+    return sorted(urls), comments
 
 
 def compare_lists(list_a, list_b):
@@ -353,135 +455,192 @@ def merge_lists(list_a, list_b):
     return list(set(tmp))
 
 
+def ask_yn(prompt: str, default: bool = True) -> bool:
+    suffix = " (Y/n) [Y]: " if default else " (y/N) [N]: "
+
+    while True:
+        choice = input(f"{prompt}{suffix}").strip().lower()
+        if not choice:
+            return default
+        if choice in {"y", "yes"}:
+            return True
+        if choice in {"n", "no"}:
+            return False
+        print("Please enter 'y' or 'n'.")
+
+
+
+def emit(message: str = "", *, to_console: bool = True) -> None:
+    if to_console or out_file is None:
+        print(message)
+    if out_file is not None:
+        out_file.write(f"{message}\n")
+        out_file.flush()
+
 parser = argparse.ArgumentParser()
-parser.add_argument("-u", "--urls", required=True, help="Target URL or file of URLs")
+parser.add_argument("url", nargs="?", help="Target URL or file of URLs")
+parser.add_argument("-u", "--urls", help="Target URL or file of URLs")
 parser.add_argument("-d", "--delay", type=int, default=200, help="Delay in ms between two requests")
+parser.add_argument("-a", "--add", action="store_true", help="Add found URLs to scans")
+parser.add_argument("-o", "--output", help="Save output to a text file")
 args = parser.parse_args()
 
-urls = load(args.urls)
-urls = fix_urls(urls)
+out_file = open(args.output, "w", encoding="utf-8") if args.output else None
+
+urls = args.urls or args.url
+if not urls:
+    parser.error("Provide a target URL/file positionally or via -u/--urls.")
+
+urls = load(urls)
+
 root_urls = get_root_urls(urls)
-ip_and_domains = get_ip_and_domains(urls)
+allowed_hosts = extract_hosts(urls)
+
+js_hints = load("js_hints.txt")
 
 delay = args.delay / 1000
-default_filter = f"-t 1 -p {delay} -H 'User-Agent: Mozilla/5.0'"
+default_ffuf_opts = f"-t 1 -p {delay} -H 'User-Agent: Mozilla/5.0'"
 
 
-print(f"Loaded {len(urls)} URLs")
+emit(f"Loaded {len(urls)} URLs")
 
-if "N" != input("\nAnalyze robots.txt (Y/N) [Y]: ").upper():
+if ask_yn("\nAnalyze robots.txt"):
     nb_found = 0
 
     for url in root_urls:
-        res = request("GET", urljoin(url, "robots.txt"))
+        res = http_request("GET", urljoin(url, "robots.txt"))
 
-        if res.text:
+        if res and res.text:
             nb_found += 1
 
             robots_urls, comments = extract_urls_from_robots(res.text, base_url=url)
             added, duplicate, deleted = compare_lists(urls, robots_urls)
 
-            print(f"[*] {url}")
-            print(f"Found {len(robots_urls)} URLs, {len(added)} new")
-            print("\n".join(robots_urls))
+            emit(f"\n[*] {url}")
+            emit(f"Found {len(robots_urls)} URLs, {len(added)} new")
+            emit("\n".join(robots_urls))
+
+
+            if args.add:
+                urls = merge_lists(urls, robots_urls)
+                root_urls = get_root_urls(urls)
+                allowed_hosts = extract_hosts(urls)
+
             
             if comments:
                 comments_text = "\n".join(comments)
-                print(f"\nBEGIN COMMENTS\n{comments_text}\nEND COMMENTS")
+                emit(f"\nComments: \n{comments_text}\n")
 
 
     if nb_found > 0:
         root_urls = get_root_urls(urls)
     else:
-        print("[-] No robots.txt file found")
+        emit("[-] No robots.txt file found")
 
 
-if "N" != input("\nAnalyze sitemap.xml (Y/N) [Y]: ").upper():
+if ask_yn("\nAnalyze sitemap.xml"):
     nb_found = 0
 
     for url in root_urls:
         full_url = urljoin(url, "sitemap.xml")
-        res = request("GET", full_url)
+        res = http_request("GET", full_url)
 
-        if res.text:
+        if res and res.text:
             nb_found += 1
 
-            print(f"[*] {full_url}")
-            print(res.text)
+            emit(f"\n[*] {full_url}")
+            emit(res.text)
+
+    if nb_found == 0:
+        emit("[-] No sitemap.xml file found")
 
 
-if "N" != input("\nSearch URLs recursively (Y/N) [Y]: ").upper():
+if ask_yn("\nSearch URLs recursively"):
     
     for url in root_urls:
 
-        all_urls, found_urls = browse_urls_search_urls(url, ip_and_domains)
+        found_urls, hints = discover_urls_and_dirs(url, allowed_hosts, js_hints)
         
-        if all_urls:
+        if found_urls:
             added, duplicate, deleted = compare_lists(urls, found_urls)
         
-            print(f"[*] {url}")
-            print(f"Found {len(found_urls)} URLs, {len(added)} new")
-            print("\n".join(found_urls))
-            print()
-            #print("\n".join(all_urls))
+            emit(f"\n[*] {url}")
+            emit(f"Found {len(found_urls)} URLs, {len(added)} new")
+            emit("\n".join(found_urls))
+            emit()
+
+            if hints:
+                for h in hints:
+                    emit(f"\n[*] {h}")
+                    emit("\n".join(hints[h]))
+
+            if args.add:
+                urls = merge_lists(urls, found_urls)
+                root_urls = get_root_urls(urls)
+                allowed_hosts = extract_hosts(urls)
 
 
-if "N" != input("\nRun whatweb on root URLs (Y/N) [Y]: ").upper():
+if ask_yn("\nRun whatweb on root URLs"):
     
     for url in root_urls:
-        found_headers = watch_headers(url)
+        found_headers = get_recon_headers(url)
 
         if found_headers:
-            print(f"[*] {url}")
-            print("\n".join(found_headers))
-            print()
+            emit(f"[*] {url}")
+            emit("\n".join(found_headers))
+            emit()
 
         cmd = f"whatweb {url}"
-        print(cmd)
+        emit(cmd)
         os.system(cmd)
 
 
-if "N" != input("\nTest HTTP methods (Y/N) [Y]: ").upper():
+if ask_yn("\nTest HTTP methods"):
 
     for url in urls:
-        result = test_methods(url)
+        result = probe_http_methods(url)
 
         if result:
-            print(f"\n[*] Target: {url}\n")
-            print("\n".join(result))
+            emit(f"\n[*] Target: {url}\n")
+            emit("\n".join(result))
 
 
-if "N" != input("\nTest parameters (Y/N) [Y]: ").upper():
+if ask_yn("\nTest parameters"):
     wordlist = input("Wordlist [burp-parameter-names.txt]: ").strip()
     wordlist = "burp-parameter-names.txt" if not wordlist else wordlist
 
-    filters = input(f"ffuf filters [{default_filter}]: ").strip() or default_filter
+    filters = input(f"ffuf filters [{default_ffuf_opts}]: ").strip() or default_ffuf_opts
     
     for url in urls:
-        cmd = f"ffuf -u {url}?FUZZ=FUZZ -d FUZZ=FUZZ -w {wordlist} {filters} 2>/dev/null"
-        print(cmd)
+        cmd = f"ffuf -u {url}&FUZZ=FUZZ -d FUZZ=FUZZ -w {wordlist} {filters} -ac 2>/dev/null"
+        emit(cmd)
         os.system(cmd)
 
 
-if "N" != input("\nDirectory bruteforcing (Y/N) [Y]: ").upper():
+if ask_yn("\nDirectory bruteforcing"):
     wordlist = input("Wordlist [web_best.txt]: ").strip()
     wordlist = "web_best.txt" if not wordlist else wordlist
-    filters = input(f"ffuf filters [{default_filter}]: ").strip() or default_filter
+    filters = input(f"ffuf filters [{default_ffuf_opts}]: ").strip() or default_ffuf_opts
     
     for url in urls:
-        cmd = f"ffuf -u {url}FUZZ -w {wordlist} {filters} 2>/dev/null"
-        print(cmd)
+        cmd = f"ffuf -u {url}FUZZ -w {wordlist} {filters} -ac 2>/dev/null"
+        emit(cmd)
         os.system(cmd)
 
 
-if "N" != input("\nSearch HTML comments (Y/N) [Y]: ").upper():
+if "N" != input("\nSearch HTML comments").upper():
     for url in urls:
-        res = request("GET", url)
-        comments = extract_html_comments(res.text)
+        res = http_request("GET", url)
 
-        if comments:
-            print(f"[*] {url}")
-            print("\n".join(comments))
+        if res and res.text:
+            comments = extract_html_comments(res.text)
 
-print()
-print("All done.")
+            if comments:
+                emit(f"[*] {url}")
+                emit("\n".join(comments))
+
+emit()
+emit("All done.")
+
+
+# test method one by one
