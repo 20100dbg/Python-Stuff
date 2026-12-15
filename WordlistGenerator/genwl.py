@@ -142,19 +142,16 @@ def parse_custom_args(args):
             wordlist = [str(x) for x in range(range_start, range_end+1)]
 
         elif flag == "c":
-            class_args = value.split('*')
-            classes = class_args[0].split('+')
-            nb = 1 if len(class_args) == 1 else int(class_args[1])
+            classes = value.split('+')
 
-            alpha = "".join([get_alphabet_from_class(c) for c in classes])
+            for tmp_class in classes:
+                tmp_multiplier = tmp_class.split('*')
+                c = tmp_multiplier[0]
+                multiplier = 1 if len(tmp_multiplier) == 1 else int(tmp_multiplier[1])
 
-            #remove duplicates and sort because set -> list randomly scrambles order
-            tmp_alpha = list(set(alpha))
-            tmp_alpha.sort()
-            alpha = "".join(tmp_alpha)
-
-            for _ in range(nb):
-                arrays.append(alpha)
+                for _ in range(multiplier):
+                    alpha = get_alphabet_from_class(c)
+                    arrays.append(alpha)
 
             continue
 
@@ -175,13 +172,13 @@ def parse_custom_args(args):
 
 def print_columns_help():
     return """
-f=FILE or f=FILE:x\tf=wordlist.txt,l\tRead a file, each line as a value, with optional tweak :
+f=FILE or f=FILE:x\tf=wordlist.txt:l\tRead a file, each line as a value, with optional tweak :
     l = lower
     u = upper
     c = capitalize
     r = reverse
 
-c=CLASS or c=CLASS*x\tc=digits or c=digits*3\tPython's string contants: 
+c=CLASS or c=CLASS*x\tc=digits c=lower*3 c=lower+digits*2\tPython's string contants: 
     ascii_letters, letters, alpha : [a-zA-Z]
     ascii_lowercase, lower, l : [a-z]
     ascii_uppercase, upper, u : [A-Z]
@@ -195,12 +192,19 @@ r=START-END or r=END\tr=1000-2000 or r=10\tGenerates a range from START to END o
 w=WORD\t\t\tw=Passw0rd123\t\tUse WORD, as is
 
 s=CHARS\t\t\ts=abc^@'123\t\tSplit every char in CHARS
+
+Examples:
+
+./genwl.py -c f=months.txt r=2020-2026
+./genwl.py -p 1,2 -c w=john w=doe c=digits
+./genwl.py -p 1,3 -c w=john s=. w=doe s=123
+./genwl.py -c c=lower+digits*2
 """
 
 parser = argparse.ArgumentParser(description="Wordlist generator", add_help=False)
 parser.add_argument("-p", "--permute", metavar='', help="Columns to permute: all or x,y or x,y,z,...")
 parser.add_argument("-o", "--output", metavar='', default="-", help="File to write")
-parser.add_argument("-c", "--columns", metavar='', help="f=FILE r=2000-2020", nargs=argparse.REMAINDER)
+parser.add_argument("-c", "--columns", metavar='', help="", nargs=argparse.REMAINDER)
 parser.add_argument("-h", "--help", action="store_true", help=argparse.SUPPRESS)
 
 args, custom = parser.parse_known_args()
